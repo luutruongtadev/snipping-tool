@@ -1,0 +1,40 @@
+# Snipping Tool for macOS
+
+A lightweight, open-source screenshot utility for macOS 14 (Sonoma) or later. The Rust core handles the in-memory image, crop and markup history, and PNG encoding. The native AppKit and ScreenCaptureKit bridge handles the UI, screen recording, and clipboard.
+
+## Build and launch
+
+Install [Rust](https://www.rust-lang.org/tools/install) and the Xcode Command Line Tools (`xcode-select --install`), then run on a Mac:
+
+```sh
+git clone https://github.com/luutruongtadev/snipping-tool.git
+cd snipping-tool
+./scripts/build-macos.sh
+open "dist/Snipping Tool.app"
+```
+
+The script builds for the Mac's architecture and ad hoc signs the app locally. On the first capture, allow **Snipping Tool** under **System Settings → Privacy & Security → Screen & System Audio Recording**. If macOS asks you to restart the app, quit and reopen it.
+
+## Capture and edit
+
+- Choose **Region** or **Display**, then click **New Snip**. Both modes use the display under the pointer. Drag to choose a region and use **Esc** to cancel.
+- Use **Pen**, **Highlight**, or **Crop** in the editor. Use **Undo** to step back through edits.
+- **Copy Only** sends the edited PNG to the macOS clipboard and keeps the snip open.
+- **Copy & Delete** copies the edited PNG and clears the app's cache after the clipboard write succeeds.
+- **Delete** clears the app's cache. Clipboard contents are managed by macOS and survive deleting the snip.
+- **Save PNG…** writes a file at the location you choose. Capturing and editing keep one snip in RAM. Closing the editor keeps it available from the menu bar. A successful new capture replaces it, and quitting clears it.
+
+| Action | Shortcut while Snipping Tool is active |
+| --- | --- |
+| Capture region | ⌘N |
+| Capture display | ⇧⌘N |
+| Undo | ⌘Z |
+| Copy Only | ⌘C |
+| Copy & Delete | ⇧⌘C |
+| Save PNG | ⌘S |
+
+## Development
+
+Run `cargo test --locked` to test the Rust image core on macOS or Linux. The app itself runs on macOS. Issues and pull requests are welcome. When reporting a capture issue, include the macOS version, Mac architecture, display arrangement, and capture mode.
+
+Released under the [MIT License](LICENSE).

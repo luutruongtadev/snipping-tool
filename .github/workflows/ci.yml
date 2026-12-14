@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup update stable --no-self-update
+      - name: Test
+        run: cargo +stable test --locked
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+      - name: Build and verify app bundle
+        run: |
+          export RUSTUP_TOOLCHAIN=stable
+          ./scripts/build-macos.sh
+          ditto -c -k --keepParent "dist/Snipping Tool.app" dist/snipping-tool-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snipping-tool-macos
+          path: dist/snipping-tool-macos.zip
