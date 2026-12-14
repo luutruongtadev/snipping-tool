@@ -46,7 +46,7 @@ if [[ "${#binaries[@]}" == 1 ]]; then
 else
   xcrun lipo -create "${binaries[@]}" -output "$executable"
   chmod 755 "$executable"
-  xcrun lipo -verify_arch arm64 x86_64 "$executable"
+  xcrun lipo "$executable" -verify_arch arm64 x86_64
 fi
 install -m 644 macos/Info.plist "$plist"
 if [[ -n "${SNIPPING_TOOL_VERSION:-}" ]]; then
