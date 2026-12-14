@@ -24,7 +24,9 @@ After rebuilding an ad hoc signed copy, macOS may ask for permission again. If c
 Press **⌘⇧S** to capture a region from any app while Snipping Tool is running. Closing the editor leaves the menu bar app and shortcut active. Quitting releases the shortcut. If another app has registered the same global shortcut, use **New Snip** from the menu bar.
 
 - Choose **Region** or **Display**, then click **New Snip**. Both modes use the display under the pointer. Drag to choose a region and use **Esc** to cancel.
-- Choose **Pen**, **Highlight**, **Arrow**, **Rectangle**, or **Crop**, then drag on the image. To add a label, choose **Text**, click the image, and enter the annotation. The ink picker controls pen, shape, and text colors.
+- After capturing an image, choose **Pen**, **Highlight**, **Arrow**, **Rectangle**, or **Crop**, then drag on the image.
+- To add a label, click **Add Text**, then click where the text should appear on the image. Type the label and click **Add**.
+- Use **Color** to set the color of your next annotation. The highlighter remembers its color separately.
 - Use **Undo** and **Redo** to step through edits.
 - **Copy Only** sends the edited PNG to the macOS clipboard and keeps the snip open.
 - **Copy & Delete** copies the edited PNG and clears the app's cache after the clipboard write succeeds.

@@ -8,7 +8,7 @@
 
 typedef NS_ENUM(NSInteger, SnipTool) { SnipPen, SnipHighlight, SnipArrow, SnipRectangle, SnipText, SnipCrop };
 static const uint32_t inkColors[] = {0xF04468, 0x468CFF, 0x36C998, 0xFFE04B, 0xFFFFFF, 0x181B25};
-static const uint32_t highlightColor = 0xFFE04B;
+static const NSInteger defaultHighlightIndex = 3;
 
 static NSColor *Ink(uint32_t rgb, CGFloat alpha) {
     return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0
@@ -126,6 +126,7 @@ static void DrawSelection(NSRect selection, NSRect bounds) {
 - (void)setTool:(SnipTool)tool {
     _tool = tool;
     _points = nil;
+    [self.window invalidateCursorRectsForView:self];
     [self setNeedsDisplay:YES];
 }
 
@@ -141,7 +142,10 @@ static void DrawSelection(NSRect selection, NSRect bounds) {
 }
 
 - (void)resetCursorRects {
-    if (self.image) [self addCursorRect:[self imageRect] cursor:NSCursor.crosshairCursor];
+    if (self.image) {
+        NSCursor *cursor = self.tool == SnipText ? NSCursor.IBeamCursor : NSCursor.crosshairCursor;
+        [self addCursorRect:[self imageRect] cursor:cursor];
+    }
 }
 
 - (void)setFrameSize:(NSSize)newSize {
@@ -191,7 +195,7 @@ static void DrawSelection(NSRect selection, NSRect bounds) {
             NSArray<NSValue *> *stroke = StrokePath(self.tool, _points, imageRect);
             BOOL highlight = self.tool == SnipHighlight;
             CGFloat width = highlight ? 14 : 4;
-            NSColor *ink = Ink(highlight ? highlightColor : self.inkColor, highlight ? 0.35 : 1);
+            NSColor *ink = Ink(self.inkColor, highlight ? 0.35 : 1);
             if (stroke.count == 1) {
                 [ink setFill];
                 [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(start.x - width / 2, start.y - width / 2,
@@ -370,9 +374,11 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     NSStatusItem *_statusItem;
     NSTextField *_status;
     NSTextField *_size;
+    NSTextField *_toolHint;
     NSButton *_newSnip, *_undo, *_redo, *_save, *_copy, *_copyDelete, *_delete;
     NSArray<NSButton *> *_tools;
     NSPopUpButton *_captureMode, *_ink;
+    NSInteger _inkIndex, _highlightIndex;
     EventHandlerRef _hotKeyHandler;
     EventHotKeyRef _hotKey;
     SnipDocument *_document;
@@ -488,7 +494,7 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
         [self tool:SnipHighlight title:@"Highlight" symbol:@"highlighter"],
         [self tool:SnipArrow title:@"Arrow" symbol:@"arrow.up.right"],
         [self tool:SnipRectangle title:@"Rectangle" symbol:@"rectangle"],
-        [self tool:SnipText title:@"Text" symbol:@"textformat"],
+        [self tool:SnipText title:@"Add Text" symbol:@"textformat"],
         [self tool:SnipCrop title:@"Crop" symbol:@"crop"],
     ];
     _ink = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
@@ -501,8 +507,11 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     }
     _ink.target = self;
     _ink.action = @selector(selectInk:);
-    _ink.toolTip = @"Ink color for the pen, shapes and text";
-    _ink.accessibilityLabel = @"Ink color";
+    _ink.toolTip = @"Choose the color for the next annotation";
+    _ink.accessibilityLabel = @"Annotation color";
+    _highlightIndex = defaultHighlightIndex;
+    NSTextField *colorLabel = [NSTextField labelWithString:@"Color"];
+    colorLabel.textColor = NSColor.secondaryLabelColor;
     _undo = [self button:@"Undo" symbol:@"arrow.uturn.backward" action:@selector(undo:)];
     _redo = [self button:@"Redo" symbol:@"arrow.uturn.forward" action:@selector(redo:)];
     _save = [self button:@"Save PNG…" symbol:@"square.and.arrow.down" action:@selector(save:)];
@@ -510,10 +519,17 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     NSButton *copyDelete = [self button:@"Copy & Delete" symbol:@"doc.on.clipboard" action:@selector(copyAndDelete:)];
     _delete = [self button:@"Delete" symbol:@"trash" action:@selector(deleteImage:)];
 
-    NSStackView *bar = [NSStackView stackViewWithViews:@[_newSnip, _captureMode, _undo, _redo]];
+    _toolHint = [NSTextField labelWithString:@""];
+    _toolHint.textColor = NSColor.secondaryLabelColor;
+    _toolHint.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_toolHint setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                         forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *bar = [NSStackView stackViewWithViews:@[_newSnip, _captureMode, _undo, _redo, _toolHint]];
     [bar setCustomSpacing:20 afterView:_captureMode];
+    [bar setCustomSpacing:16 afterView:_redo];
     bar.spacing = 8;
-    NSStackView *tools = [NSStackView stackViewWithViews:[_tools arrayByAddingObject:_ink]];
+    NSStackView *tools = [NSStackView stackViewWithViews:[_tools arrayByAddingObjectsFromArray:@[colorLabel, _ink]]];
+    [tools setCustomSpacing:16 afterView:_tools.lastObject];
     tools.spacing = 8;
     NSStackView *actions = [NSStackView stackViewWithViews:@[_save, _copy, copyDelete, _delete]];
     actions.spacing = 8;
@@ -527,7 +543,6 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     _size.textColor = NSColor.secondaryLabelColor;
     [_size setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     _canvas = [SnipCanvas new];
-    _canvas.inkColor = inkColors[0];
     _canvas.accessibilityLabel = @"Screenshot editor";
     __weak typeof(self) weakSelf = self;
     _canvas.commit = ^(SnipTool tool, NSArray<NSValue *> *points, NSRect imageRect) {
@@ -609,7 +624,19 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
         button.enabled = editable;
         button.state = editable && button.tag == _canvas.tool ? NSControlStateValueOn : NSControlStateValueOff;
     }
-    _ink.enabled = editable && _canvas.tool != SnipHighlight && _canvas.tool != SnipCrop;
+    _ink.enabled = editable && _canvas.tool != SnipCrop;
+    NSInteger inkIndex = _canvas.tool == SnipHighlight ? _highlightIndex : _inkIndex;
+    [_ink selectItemAtIndex:inkIndex];
+    _canvas.inkColor = inkColors[inkIndex];
+    if (!_document) {
+        _toolHint.stringValue = @"Take a snip to enable editing";
+    } else if (_canvas.tool == SnipText) {
+        _toolHint.stringValue = @"Click the image where the text should go";
+    } else if (_canvas.tool == SnipCrop) {
+        _toolHint.stringValue = @"Drag to select the area to keep";
+    } else {
+        _toolHint.stringValue = @"Choose a color, then drag on the image";
+    }
     _undo.enabled = editable && snip_has_edits(_document);
     _redo.enabled = editable && snip_can_redo(_document);
     _newSnip.enabled = !_capturing && !_saving;
@@ -816,18 +843,16 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
 }
 
 - (void)selectTool:(NSButton *)sender {
-    BOOL wasText = _canvas.tool == SnipText;
     _canvas.tool = (SnipTool)sender.tag;
-    if (_canvas.tool == SnipText) _status.stringValue = @"Click the image to add text";
-    else if (wasText && [_status.stringValue isEqualToString:@"Click the image to add text"]) {
-        _status.stringValue = @"Snip in memory";
-    }
     [self refreshControls];
 }
 
 - (void)selectInk:(NSPopUpButton *)sender {
     NSInteger index = sender.indexOfSelectedItem;
-    if (index >= 0) _canvas.inkColor = inkColors[index];
+    if (index < 0) return;
+    if (_canvas.tool == SnipHighlight) _highlightIndex = index;
+    else _inkIndex = index;
+    _canvas.inkColor = inkColors[index];
 }
 
 - (void)commitTool:(SnipTool)tool points:(NSArray<NSValue *> *)points imageRect:(NSRect)imageRect {
@@ -860,7 +885,7 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
         }
         BOOL highlight = tool == SnipHighlight;
         snip_stroke(_document, path, stroke.count, scaleX * (highlight ? 7 : 2),
-                    highlight ? highlightColor : _canvas.inkColor, highlight);
+                    _canvas.inkColor, highlight);
         _status.stringValue = @"Edited";
     }
     [self refreshPreview];
