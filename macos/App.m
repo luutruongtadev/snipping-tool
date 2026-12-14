@@ -1,11 +1,13 @@
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <CoreText/CoreText.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Bridge.h"
 #include <math.h>
 
-typedef NS_ENUM(NSInteger, SnipTool) { SnipPen, SnipHighlight, SnipCrop };
-static const uint32_t penColor = 0xF04468;
+typedef NS_ENUM(NSInteger, SnipTool) { SnipPen, SnipHighlight, SnipArrow, SnipRectangle, SnipText, SnipCrop };
+static const uint32_t inkColors[] = {0xF04468, 0x468CFF, 0x36C998, 0xFFE04B, 0xFFFFFF, 0x181B25};
 static const uint32_t highlightColor = 0xFFE04B;
 
 static NSColor *Ink(uint32_t rgb, CGFloat alpha) {
@@ -64,6 +66,31 @@ static NSPoint ClampToRect(NSPoint point, NSRect rect) {
                        MAX(NSMinY(rect), MIN(point.y, NSMaxY(rect))));
 }
 
+static NSArray<NSValue *> *StrokePath(SnipTool tool, NSArray<NSValue *> *points, NSRect bounds) {
+    if (tool != SnipRectangle && tool != SnipArrow) return points;
+
+    NSPoint start = points.firstObject.pointValue;
+    NSPoint end = points.lastObject.pointValue;
+    if (tool == SnipRectangle) {
+        if (fabs(end.x - start.x) < 2 || fabs(end.y - start.y) < 2) return @[];
+        return @[points.firstObject, [NSValue valueWithPoint:NSMakePoint(end.x, start.y)],
+                 points.lastObject, [NSValue valueWithPoint:NSMakePoint(start.x, end.y)], points.firstObject];
+    }
+
+    CGFloat dx = end.x - start.x;
+    CGFloat dy = end.y - start.y;
+    CGFloat length = hypot(dx, dy);
+    if (length < 4) return @[];
+    CGFloat head = MIN(length * 0.4, 17);
+    NSPoint base = NSMakePoint(end.x - head * dx / length, end.y - head * dy / length);
+    CGFloat wingX = -head * 0.53 * dy / length;
+    CGFloat wingY = head * 0.53 * dx / length;
+    NSPoint left = ClampToRect(NSMakePoint(base.x + wingX, base.y + wingY), bounds);
+    NSPoint right = ClampToRect(NSMakePoint(base.x - wingX, base.y - wingY), bounds);
+    return @[points.firstObject, points.lastObject, [NSValue valueWithPoint:left],
+             points.lastObject, [NSValue valueWithPoint:right]];
+}
+
 static void DrawSelection(NSRect selection, NSRect bounds) {
     NSBezierPath *shade = [NSBezierPath bezierPathWithRect:bounds];
     [shade appendBezierPathWithRect:selection];
@@ -79,6 +106,7 @@ static void DrawSelection(NSRect selection, NSRect bounds) {
 @interface SnipCanvas : NSView
 @property(nonatomic) NSImage *image;
 @property(nonatomic) SnipTool tool;
+@property(nonatomic) uint32_t inkColor;
 @property(nonatomic, copy) void (^commit)(SnipTool tool, NSArray<NSValue *> *points, NSRect imageRect);
 @end
 
@@ -159,23 +187,24 @@ static void DrawSelection(NSRect selection, NSRect bounds) {
         NSPoint start = _points.firstObject.pointValue;
         if (self.tool == SnipCrop) {
             DrawSelection(DragRect(start, _points.lastObject.pointValue), imageRect);
-        } else {
+        } else if (self.tool != SnipText) {
+            NSArray<NSValue *> *stroke = StrokePath(self.tool, _points, imageRect);
             BOOL highlight = self.tool == SnipHighlight;
             CGFloat width = highlight ? 14 : 4;
-            NSColor *ink = Ink(highlight ? highlightColor : penColor, highlight ? 0.35 : 1);
-            if (_points.count == 1) {
+            NSColor *ink = Ink(highlight ? highlightColor : self.inkColor, highlight ? 0.35 : 1);
+            if (stroke.count == 1) {
                 [ink setFill];
                 [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(start.x - width / 2, start.y - width / 2,
                                                                     width, width)] fill];
-            } else {
+            } else if (stroke.count > 1) {
                 [ink setStroke];
                 NSBezierPath *path = [NSBezierPath bezierPath];
                 path.lineWidth = width;
                 path.lineCapStyle = NSLineCapStyleRound;
                 path.lineJoinStyle = NSLineJoinStyleRound;
                 [path moveToPoint:start];
-                for (NSUInteger index = 1; index < _points.count; index++) {
-                    [path lineToPoint:_points[index].pointValue];
+                for (NSUInteger index = 1; index < stroke.count; index++) {
+                    [path lineToPoint:stroke[index].pointValue];
                 }
                 [path stroke];
             }
@@ -206,7 +235,10 @@ static void DrawSelection(NSRect selection, NSRect bounds) {
 
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint point = ClampToRect([self convertPoint:event.locationInWindow fromView:nil], [self imageRect]);
-    if (_points && self.tool == SnipCrop && _points.count == 2) [_points removeLastObject];
+    if (self.tool == SnipText) return;
+    if (self.tool != SnipPen && self.tool != SnipHighlight && _points.count == 2) {
+        [_points removeLastObject];
+    }
     if (_points && !NSEqualPoints(_points.lastObject.pointValue, point)) {
         [_points addObject:[NSValue valueWithPoint:point]];
     }
@@ -313,7 +345,22 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
 
 @interface SnipApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation>
 - (instancetype)initWithIcon:(NSImage *)icon;
+- (void)captureRegion:(id)sender;
 @end
+
+static const EventHotKeyID CaptureHotKeyID = {0x536E6970, 1}; // Snip
+
+static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event, void *context) {
+    EventHotKeyID hotKey = {0};
+    OSStatus status = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
+                                        NULL, sizeof(hotKey), NULL, &hotKey);
+    if (status != noErr || hotKey.signature != CaptureHotKeyID.signature || hotKey.id != CaptureHotKeyID.id) {
+        return eventNotHandledErr;
+    }
+    SnipApp *app = (__bridge SnipApp *)context;
+    [app captureRegion:nil];
+    return noErr;
+}
 
 @implementation SnipApp {
     NSImage *_appIcon;
@@ -323,9 +370,11 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     NSStatusItem *_statusItem;
     NSTextField *_status;
     NSTextField *_size;
-    NSButton *_newSnip, *_undo, *_save, *_copy, *_copyDelete, *_delete;
-    NSButton *_pen, *_highlight, *_crop;
-    NSPopUpButton *_captureMode;
+    NSButton *_newSnip, *_undo, *_redo, *_save, *_copy, *_copyDelete, *_delete;
+    NSArray<NSButton *> *_tools;
+    NSPopUpButton *_captureMode, *_ink;
+    EventHandlerRef _hotKeyHandler;
+    EventHotKeyRef _hotKey;
     SnipDocument *_document;
     uint32_t _width, _height;
     BOOL _capturing, _saving;
@@ -338,6 +387,8 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
 }
 
 - (void)dealloc {
+    if (_hotKey) UnregisterEventHotKey(_hotKey);
+    if (_hotKeyHandler) RemoveEventHandler(_hotKeyHandler);
     snip_free(_document);
 }
 
@@ -373,7 +424,15 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     editItem.submenu = edit;
     [main addItem:editItem];
     [edit addItem:[self item:@"Undo" action:@selector(undo:) key:@"z"]];
+    NSMenuItem *redo = [self item:@"Redo" action:@selector(redo:) key:@"z"];
+    redo.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [edit addItem:redo];
+    [edit addItem:NSMenuItem.separatorItem];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
     [edit addItem:[self item:@"Copy Only" action:@selector(copyImage:) key:@"c"]];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit addItem:NSMenuItem.separatorItem];
     NSMenuItem *copyDelete = [self item:@"Copy & Delete" action:@selector(copyAndDelete:) key:@"c"];
     copyDelete.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     [edit addItem:copyDelete];
@@ -400,6 +459,13 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     return button;
 }
 
+- (NSButton *)tool:(SnipTool)tool title:(NSString *)title symbol:(NSString *)symbol {
+    NSButton *button = [self button:title symbol:symbol action:@selector(selectTool:)];
+    [button setButtonType:NSButtonTypePushOnPushOff];
+    button.tag = tool;
+    return button;
+}
+
 - (void)createWindow {
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 880, 590)
                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -417,19 +483,38 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     _captureMode = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     [_captureMode addItemsWithTitles:@[@"Region", @"Display"]];
     _captureMode.toolTip = @"Choose the capture mode";
-    _pen = [self button:@"Pen" symbol:@"pencil.tip" action:@selector(selectPen:)];
-    _highlight = [self button:@"Highlight" symbol:@"highlighter" action:@selector(selectHighlight:)];
-    _crop = [self button:@"Crop" symbol:@"crop" action:@selector(selectCrop:)];
-    for (NSButton *tool in @[_pen, _highlight, _crop]) [tool setButtonType:NSButtonTypePushOnPushOff];
+    _tools = @[
+        [self tool:SnipPen title:@"Pen" symbol:@"pencil.tip"],
+        [self tool:SnipHighlight title:@"Highlight" symbol:@"highlighter"],
+        [self tool:SnipArrow title:@"Arrow" symbol:@"arrow.up.right"],
+        [self tool:SnipRectangle title:@"Rectangle" symbol:@"rectangle"],
+        [self tool:SnipText title:@"Text" symbol:@"textformat"],
+        [self tool:SnipCrop title:@"Crop" symbol:@"crop"],
+    ];
+    _ink = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [_ink addItemsWithTitles:@[@"Pink", @"Blue", @"Green", @"Yellow", @"White", @"Black"]];
+    for (NSInteger index = 0; index < _ink.numberOfItems; index++) {
+        NSImage *swatch = [NSImage imageWithSystemSymbolName:@"circle.fill" accessibilityDescription:nil];
+        NSImageSymbolConfiguration *tint = [NSImageSymbolConfiguration
+            configurationWithPaletteColors:@[Ink(inkColors[index], 1)]];
+        [_ink itemAtIndex:index].image = [swatch imageWithSymbolConfiguration:tint];
+    }
+    _ink.target = self;
+    _ink.action = @selector(selectInk:);
+    _ink.toolTip = @"Ink color for the pen, shapes and text";
+    _ink.accessibilityLabel = @"Ink color";
     _undo = [self button:@"Undo" symbol:@"arrow.uturn.backward" action:@selector(undo:)];
+    _redo = [self button:@"Redo" symbol:@"arrow.uturn.forward" action:@selector(redo:)];
     _save = [self button:@"Save PNG…" symbol:@"square.and.arrow.down" action:@selector(save:)];
     _copy = [self button:@"Copy Only" symbol:@"doc.on.doc" action:@selector(copyImage:)];
     NSButton *copyDelete = [self button:@"Copy & Delete" symbol:@"doc.on.clipboard" action:@selector(copyAndDelete:)];
     _delete = [self button:@"Delete" symbol:@"trash" action:@selector(deleteImage:)];
 
-    NSStackView *bar = [NSStackView stackViewWithViews:@[_newSnip, _captureMode, _pen, _highlight, _crop, _undo]];
+    NSStackView *bar = [NSStackView stackViewWithViews:@[_newSnip, _captureMode, _undo, _redo]];
     [bar setCustomSpacing:20 afterView:_captureMode];
     bar.spacing = 8;
+    NSStackView *tools = [NSStackView stackViewWithViews:[_tools arrayByAddingObject:_ink]];
+    tools.spacing = 8;
     NSStackView *actions = [NSStackView stackViewWithViews:@[_save, _copy, copyDelete, _delete]];
     actions.spacing = 8;
 
@@ -442,13 +527,14 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     _size.textColor = NSColor.secondaryLabelColor;
     [_size setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     _canvas = [SnipCanvas new];
+    _canvas.inkColor = inkColors[0];
     _canvas.accessibilityLabel = @"Screenshot editor";
     __weak typeof(self) weakSelf = self;
     _canvas.commit = ^(SnipTool tool, NSArray<NSValue *> *points, NSRect imageRect) {
         [weakSelf commitTool:tool points:points imageRect:imageRect];
     };
 
-    for (NSView *view in @[bar, actions, _status, _size, _canvas]) {
+    for (NSView *view in @[bar, tools, actions, _status, _size, _canvas]) {
         view.translatesAutoresizingMaskIntoConstraints = NO;
         [content addSubview:view];
     }
@@ -456,7 +542,10 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
         [bar.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16],
         [bar.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
         [bar.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-16],
-        [_canvas.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:12],
+        [tools.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:7],
+        [tools.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor],
+        [tools.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-16],
+        [_canvas.topAnchor constraintEqualToAnchor:tools.bottomAnchor constant:12],
         [_canvas.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
         [_canvas.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
         [actions.topAnchor constraintEqualToAnchor:_canvas.bottomAnchor constant:12],
@@ -476,7 +565,26 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     if (_appIcon) NSApp.applicationIconImage = _appIcon;
     [self installMenus];
     [self createWindow];
+    [self installCaptureHotKey];
     [self showEditor:nil];
+}
+
+- (void)installCaptureHotKey {
+    EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyPressed};
+    EventTargetRef target = GetApplicationEventTarget();
+    OSStatus status = InstallEventHandler(target, CaptureHotKey, 1, &event, (__bridge void *)self, &_hotKeyHandler);
+    if (status == noErr) {
+        status = RegisterEventHotKey(kVK_ANSI_S, cmdKey | shiftKey, CaptureHotKeyID, target,
+                                     kEventHotKeyExclusive, &_hotKey);
+    }
+    if (status == noErr) {
+        _newSnip.toolTip = @"Press ⌘⇧S from any app to capture a region";
+        _statusItem.button.toolTip = @"Snipping Tool · ⌘⇧S";
+    } else {
+        _status.stringValue = @"Couldn’t register ⌘⇧S.";
+        _newSnip.toolTip = @"The global ⌘⇧S shortcut is unavailable";
+        _statusItem.button.toolTip = _newSnip.toolTip;
+    }
 }
 
 - (BOOL)applicationShouldHandleReopen:(__unused NSApplication *)app hasVisibleWindows:(__unused BOOL)visible {
@@ -496,22 +604,31 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
 
 - (void)refreshControls {
     BOOL editable = _document && !_capturing && !_saving;
-    for (NSButton *button in @[_save, _copy, _copyDelete, _delete, _pen, _highlight, _crop]) {
+    for (NSButton *button in @[_save, _copy, _copyDelete, _delete]) button.enabled = editable;
+    for (NSButton *button in _tools) {
         button.enabled = editable;
+        button.state = editable && button.tag == _canvas.tool ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    _ink.enabled = editable && _canvas.tool != SnipHighlight && _canvas.tool != SnipCrop;
     _undo.enabled = editable && snip_has_edits(_document);
+    _redo.enabled = editable && snip_can_redo(_document);
     _newSnip.enabled = !_capturing && !_saving;
     _captureMode.enabled = _newSnip.enabled;
-    _pen.state = _canvas.tool == SnipPen && editable ? NSControlStateValueOn : NSControlStateValueOff;
-    _highlight.state = _canvas.tool == SnipHighlight && editable ? NSControlStateValueOn : NSControlStateValueOff;
-    _crop.state = _canvas.tool == SnipCrop && editable ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL action = item.action;
     if (action == @selector(captureRegion:) || action == @selector(captureDisplay:) ||
         action == @selector(showEditor:)) return !_capturing && !_saving;
+    NSResponder *sheetResponder = _window.attachedSheet.firstResponder;
+    if (sheetResponder) {
+        if (action == @selector(undo:)) return sheetResponder.undoManager.canUndo;
+        if (action == @selector(redo:)) return sheetResponder.undoManager.canRedo;
+        if (action == @selector(copyImage:)) return [sheetResponder respondsToSelector:@selector(copy:)];
+        return NO;
+    }
     if (action == @selector(undo:)) return _undo.enabled;
+    if (action == @selector(redo:)) return _redo.enabled;
     if (action == @selector(save:) || action == @selector(copyImage:) ||
         action == @selector(copyAndDelete:) || action == @selector(deleteImage:)) return _save.enabled;
     return YES;
@@ -532,7 +649,7 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
 - (void)captureDisplay:(__unused id)sender { [self capture:NO]; }
 
 - (void)capture:(BOOL)region {
-    if (_capturing || _saving) return;
+    if (_capturing || _saving || _window.attachedSheet) return;
     if (!CGPreflightScreenCaptureAccess()) {
         BOOL allowed = CGRequestScreenCaptureAccess();
         if (!allowed) {
@@ -690,12 +807,32 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     [self showEditor:nil];
 }
 
-- (void)selectPen:(__unused id)sender { _canvas.tool = SnipPen; [self refreshControls]; }
-- (void)selectHighlight:(__unused id)sender { _canvas.tool = SnipHighlight; [self refreshControls]; }
-- (void)selectCrop:(__unused id)sender { _canvas.tool = SnipCrop; [self refreshControls]; }
+- (void)selectTool:(NSButton *)sender {
+    BOOL wasText = _canvas.tool == SnipText;
+    _canvas.tool = (SnipTool)sender.tag;
+    if (_canvas.tool == SnipText) _status.stringValue = @"Click the image to add text";
+    else if (wasText && [_status.stringValue isEqualToString:@"Click the image to add text"]) {
+        _status.stringValue = @"Snip in memory";
+    }
+    [self refreshControls];
+}
+
+- (void)selectInk:(NSPopUpButton *)sender {
+    NSInteger index = sender.indexOfSelectedItem;
+    if (index >= 0) _canvas.inkColor = inkColors[index];
+}
 
 - (void)commitTool:(SnipTool)tool points:(NSArray<NSValue *> *)points imageRect:(NSRect)imageRect {
-    if (!_document || _capturing || _saving || NSIsEmptyRect(imageRect)) return;
+    if (!_document || _capturing || _saving || _window.attachedSheet || NSIsEmptyRect(imageRect)) return;
+    CGFloat scaleX = _width / NSWidth(imageRect);
+    CGFloat scaleY = _height / NSHeight(imageRect);
+    if (tool == SnipText) {
+        NSPoint point = points.firstObject.pointValue;
+        NSPoint origin = NSMakePoint((point.x - NSMinX(imageRect)) * scaleX,
+                                     (point.y - NSMinY(imageRect)) * scaleY);
+        [self promptForTextAt:origin fontSize:MIN(128, MAX(10, 20 * scaleX))];
+        return;
+    }
     if (tool == SnipCrop) {
         NSRect rect = DragRect(points.firstObject.pointValue, points.lastObject.pointValue);
         if (rect.size.width < 2 || rect.size.height < 2) return;
@@ -704,26 +841,95 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
                        (uint32_t)pixels.size.width, (uint32_t)pixels.size.height)) return;
         _status.stringValue = @"Cropped";
     } else {
-        CGFloat scaleX = _width / NSWidth(imageRect);
-        CGFloat scaleY = _height / NSHeight(imageRect);
-        NSMutableData *data = [NSMutableData dataWithLength:points.count * sizeof(SnipPoint)];
+        NSArray<NSValue *> *stroke = StrokePath(tool, points, imageRect);
+        if (stroke.count == 0) return;
+        NSMutableData *data = [NSMutableData dataWithLength:stroke.count * sizeof(SnipPoint)];
         SnipPoint *path = data.mutableBytes;
-        for (NSUInteger index = 0; index < points.count; index++) {
-            NSPoint point = points[index].pointValue;
+        for (NSUInteger index = 0; index < stroke.count; index++) {
+            NSPoint point = stroke[index].pointValue;
             path[index] = (SnipPoint){(point.x - NSMinX(imageRect)) * scaleX,
                                       (point.y - NSMinY(imageRect)) * scaleY};
         }
         BOOL highlight = tool == SnipHighlight;
-        snip_stroke(_document, path, points.count, scaleX * (highlight ? 7 : 2),
-                    highlight ? highlightColor : penColor, highlight);
+        snip_stroke(_document, path, stroke.count, scaleX * (highlight ? 7 : 2),
+                    highlight ? highlightColor : _canvas.inkColor, highlight);
         _status.stringValue = @"Edited";
     }
     [self refreshPreview];
 }
 
+- (void)promptForTextAt:(NSPoint)origin fontSize:(CGFloat)fontSize {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Add Text";
+    [alert addButtonWithTitle:@"Add"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+    field.placeholderString = @"Enter annotation";
+    field.usesSingleLineMode = YES;
+    field.accessibilityLabel = @"Annotation text";
+    alert.accessoryView = field;
+    alert.window.initialFirstResponder = field;
+    uint32_t color = _canvas.inkColor;
+    [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        NSString *text = [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (text.length) [self addText:text at:origin fontSize:fontSize color:color];
+    }];
+}
+
+- (void)addText:(NSString *)text at:(NSPoint)origin fontSize:(CGFloat)fontSize color:(uint32_t)color {
+    if (!_document) return;
+    NSDictionary *attributes = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:fontSize weight:NSFontWeightSemibold],
+        (__bridge NSString *)kCTForegroundColorAttributeName: (__bridge id)Ink(color, 1).CGColor,
+    };
+    NSAttributedString *label = [[NSAttributedString alloc] initWithString:text attributes:attributes];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)label);
+    CGRect bounds = CTLineGetImageBounds(line, NULL);
+    if (CGRectIsEmpty(bounds) || CGRectIsInfinite(bounds)) {
+        CFRelease(line);
+        return;
+    }
+
+    uint32_t width = (uint32_t)MIN(_width, ceil(bounds.size.width) + 2);
+    uint32_t height = (uint32_t)MIN(_height, ceil(bounds.size.height) + 2);
+    uint32_t x = MIN((uint32_t)origin.x, _width - width);
+    uint32_t y = MIN((uint32_t)origin.y, _height - height);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, (size_t)width * 4, space,
+                                                  kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (context) {
+        CGContextClearRect(context, CGRectMake(0, 0, width, height));
+        CGContextSetTextPosition(context, 1 - CGRectGetMinX(bounds), height - 1 - CGRectGetMaxY(bounds));
+        CTLineDraw(line, context);
+        if (snip_overlay(_document, x, y, width, height, CGBitmapContextGetData(context))) {
+            _status.stringValue = @"Text added";
+            [self refreshPreview];
+        }
+        CGContextRelease(context);
+    }
+    CFRelease(line);
+}
+
 - (void)undo:(__unused id)sender {
+    if (_window.attachedSheet) {
+        [_window.attachedSheet.firstResponder.undoManager undo];
+        return;
+    }
     if (_undo.enabled && snip_undo(_document)) {
         _status.stringValue = @"Edit undone";
+        [self refreshPreview];
+    }
+}
+
+- (void)redo:(__unused id)sender {
+    if (_window.attachedSheet) {
+        [_window.attachedSheet.firstResponder.undoManager redo];
+        return;
+    }
+    if (_redo.enabled && snip_redo(_document)) {
+        _status.stringValue = @"Edit restored";
         [self refreshPreview];
     }
 }
@@ -754,7 +960,11 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     return YES;
 }
 
-- (void)copyImage:(__unused id)sender {
+- (void)copyImage:(id)sender {
+    if (_window.attachedSheet) {
+        [_window.attachedSheet.firstResponder tryToPerform:@selector(copy:) with:sender];
+        return;
+    }
     if ([self copyPNG]) _status.stringValue = @"Copied to clipboard";
 }
 

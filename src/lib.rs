@@ -17,6 +17,10 @@ pub struct Rect {
 
 enum Edit {
     Crop(Rect),
+    Overlay {
+        rect: Rect,
+        pixels: Vec<u8>,
+    },
     Stroke {
         points: Vec<Point>,
         radius: f64,
@@ -30,6 +34,7 @@ pub struct Document {
     bounds: Rect,
     visible: Rect,
     edits: Vec<Edit>,
+    undone: Vec<Edit>,
 }
 
 pub fn rgba_len(width: u32, height: u32) -> Option<usize> {
@@ -55,6 +60,7 @@ impl Document {
             bounds,
             visible: bounds,
             edits: Vec::new(),
+            undone: Vec::new(),
         })
     }
 
@@ -64,6 +70,22 @@ impl Document {
 
     pub fn can_undo(&self) -> bool {
         !self.edits.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.undone.is_empty()
+    }
+
+    fn apply(&mut self, edit: Edit) {
+        self.undone.clear();
+        self.reapply(edit);
+    }
+
+    fn reapply(&mut self, edit: Edit) {
+        if let Edit::Crop(rect) = edit {
+            self.visible = rect;
+        }
+        self.edits.push(edit);
     }
 
     fn clipped_rect(&self, rect: Rect) -> Option<Rect> {
@@ -85,8 +107,7 @@ impl Document {
         if rect == self.visible {
             return false;
         }
-        self.visible = rect;
-        self.edits.push(Edit::Crop(rect));
+        self.apply(Edit::Crop(rect));
         true
     }
 
@@ -104,7 +125,7 @@ impl Document {
             })
             .collect();
         if !points.is_empty() {
-            self.edits.push(Edit::Stroke {
+            self.apply(Edit::Stroke {
                 points,
                 radius: radius.clamp(1.0, 128.0),
                 color,
@@ -113,23 +134,52 @@ impl Document {
         }
     }
 
-    pub fn undo(&mut self) -> bool {
-        match self.edits.pop() {
-            Some(Edit::Crop(_)) => {
-                self.visible = self
-                    .edits
-                    .iter()
-                    .rev()
-                    .find_map(|edit| match edit {
-                        Edit::Crop(rect) => Some(*rect),
-                        Edit::Stroke { .. } => None,
-                    })
-                    .unwrap_or(self.bounds);
-                true
-            }
-            Some(Edit::Stroke { .. }) => true,
-            None => false,
+    /// Adds a premultiplied RGBA bitmap at a position in the visible image.
+    pub fn overlay(&mut self, rect: Rect, pixels: &[u8]) -> bool {
+        if rgba_len(rect.width, rect.height) != Some(pixels.len()) {
+            return false;
         }
+        let Some(clipped) = self.clipped_rect(rect) else {
+            return false;
+        };
+        let stride = rect.width as usize * 4;
+        let width = clipped.width as usize * 4;
+        let mut clipped_pixels = Vec::with_capacity(width * clipped.height as usize);
+        for row in pixels.chunks_exact(stride).take(clipped.height as usize) {
+            clipped_pixels.extend_from_slice(&row[..width]);
+        }
+        self.apply(Edit::Overlay {
+            rect: clipped,
+            pixels: clipped_pixels,
+        });
+        true
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(edit) = self.edits.pop() else {
+            return false;
+        };
+        if matches!(edit, Edit::Crop(_)) {
+            self.visible = self
+                .edits
+                .iter()
+                .rev()
+                .find_map(|edit| match edit {
+                    Edit::Crop(rect) => Some(*rect),
+                    _ => None,
+                })
+                .unwrap_or(self.bounds);
+        }
+        self.undone.push(edit);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(edit) = self.undone.pop() else {
+            return false;
+        };
+        self.reapply(edit);
+        true
     }
 
     pub fn render(&self) -> Vec<u8> {
@@ -143,6 +193,10 @@ impl Document {
 
         let mut coverage = Vec::new();
         for edit in &self.edits {
+            if let Edit::Overlay { rect, pixels } = edit {
+                composite(&mut rgba, view, *rect, pixels);
+                continue;
+            }
             let Edit::Stroke {
                 points,
                 radius,
@@ -190,6 +244,33 @@ impl Document {
         let mut writer = encoder.write_header()?;
         writer.write_image_data(&self.render())?;
         writer.finish()
+    }
+}
+
+fn composite(rgba: &mut [u8], view: Rect, overlay: Rect, pixels: &[u8]) {
+    let left = view.x.max(overlay.x);
+    let top = view.y.max(overlay.y);
+    let right = (view.x + view.width).min(overlay.x + overlay.width);
+    let bottom = (view.y + view.height).min(overlay.y + overlay.height);
+    for y in top..bottom {
+        for x in left..right {
+            let src =
+                ((y - overlay.y) as usize * overlay.width as usize + (x - overlay.x) as usize) * 4;
+            let dst = ((y - view.y) as usize * view.width as usize + (x - view.x) as usize) * 4;
+            let alpha = u32::from(pixels[src + 3]);
+            if alpha == 0 {
+                continue;
+            }
+            let background_alpha = u32::from(rgba[dst + 3]) * (255 - alpha);
+            let out_alpha = alpha * 255 + background_alpha;
+            for channel in 0..3 {
+                let foreground = u32::from(pixels[src + channel]) * 255 * 255;
+                let background = u32::from(rgba[dst + channel]) * background_alpha;
+                rgba[dst + channel] =
+                    ((foreground + background + out_alpha / 2) / out_alpha).min(255) as u8;
+            }
+            rgba[dst + 3] = ((out_alpha + 127) / 255) as u8;
+        }
     }
 }
 

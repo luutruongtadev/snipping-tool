@@ -59,3 +59,39 @@ fn highlight_blends_once_per_stroke_and_undo_reattaches_previous_crop() {
     assert_eq!(doc.size(), (8, 8));
     assert!(!doc.undo());
 }
+
+#[test]
+fn translucent_text_layer_stays_aligned_through_crop_undo_and_redo() {
+    let white = [255; 4];
+    let mut doc = Document::new(4, 3, &[255; 4 * 3 * 4]).unwrap();
+    let placement = Rect {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 1,
+    };
+    let crop = Rect {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 2,
+    };
+    assert!(doc.overlay(placement, &[128, 0, 0, 128, 0, 0, 0, 0]));
+    assert!(doc.crop(crop));
+    let edited = doc.render();
+    assert_eq!(&edited[..4], &[255, 127, 127, 255]);
+    assert_eq!(&edited[4..8], &white);
+    assert!(doc.undo());
+    assert!(doc.undo());
+    assert_eq!(doc.render(), [255; 4 * 3 * 4]);
+    assert!(doc.redo());
+    assert!(doc.redo());
+    assert_eq!(doc.render(), edited);
+    assert!(!doc.can_redo());
+
+    assert!(doc.undo());
+    assert!(doc.can_redo());
+    assert!(doc.overlay(placement, &[0, 0, 0, 255, 0, 0, 0, 0]));
+    assert!(!doc.can_redo());
+    assert_eq!(&doc.render()[20..24], &[0, 0, 0, 255]);
+}

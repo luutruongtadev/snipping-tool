@@ -17,4 +17,8 @@ void snip_stroke(SnipDocument *doc, const SnipPoint *points, size_t count,
 bool snip_crop(SnipDocument *doc, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 bool snip_has_edits(const SnipDocument *doc);
 bool snip_undo(SnipDocument *doc);
+bool snip_can_redo(const SnipDocument *doc);
+bool snip_redo(SnipDocument *doc);
+bool snip_overlay(SnipDocument *doc, uint32_t x, uint32_t y, uint32_t width,
+                  uint32_t height, const uint8_t *premultiplied_rgba);
 void snip_run_app(const uint8_t *icon_bytes, size_t icon_len);

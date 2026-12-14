@@ -114,3 +114,40 @@ unsafe extern "C" fn snip_has_edits(doc: &Document) -> bool {
 unsafe extern "C" fn snip_undo(doc: &mut Document) -> bool {
     doc.undo()
 }
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn snip_overlay(
+    doc: &mut Document,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    bytes: *const u8,
+) -> bool {
+    let Some(len) = rgba_len(width, height) else {
+        return false;
+    };
+    if bytes.is_null() {
+        return false;
+    }
+    let pixels = unsafe { slice::from_raw_parts(bytes, len) };
+    doc.overlay(
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        pixels,
+    )
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn snip_can_redo(doc: &Document) -> bool {
+    doc.can_redo()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn snip_redo(doc: &mut Document) -> bool {
+    doc.redo()
+}

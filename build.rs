@@ -10,7 +10,9 @@ fn main() {
             .compile("snipping_appkit");
         for framework in [
             "AppKit",
+            "Carbon",
             "CoreGraphics",
+            "CoreText",
             "Foundation",
             "ScreenCaptureKit",
             "UniformTypeIdentifiers",

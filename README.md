@@ -2,7 +2,7 @@
 
 ![Snipping Tool app icon](macos/AppIcon.png)
 
-A lightweight, open-source screenshot utility for macOS 14 (Sonoma) or later. The Rust core handles the in-memory image, crop and markup history, and PNG encoding. The native AppKit and ScreenCaptureKit bridge handles the UI, screen recording, and clipboard.
+A lightweight, open-source screenshot utility for macOS 14 (Sonoma) or later. The Rust core handles the in-memory image, crop and markup history, and PNG encoding. The native macOS bridge handles the UI, screen recording, global shortcut, and clipboard.
 
 ## Build and launch
 
@@ -19,8 +19,11 @@ The script builds for the Mac's architecture and ad hoc signs the app locally. O
 
 ## Capture and edit
 
+Press **⌘⇧S** to capture a region from any app while Snipping Tool is running. Closing the editor leaves the menu bar app and shortcut active. Quitting releases the shortcut. If another app has registered the same global shortcut, use **New Snip** from the menu bar.
+
 - Choose **Region** or **Display**, then click **New Snip**. Both modes use the display under the pointer. Drag to choose a region and use **Esc** to cancel.
-- Use **Pen**, **Highlight**, or **Crop** in the editor. Use **Undo** to step back through edits.
+- Choose **Pen**, **Highlight**, **Arrow**, **Rectangle**, or **Crop**, then drag on the image. To add a label, choose **Text**, click the image, and enter the annotation. The ink picker controls pen, shape, and text colors.
+- Use **Undo** and **Redo** to step through edits.
 - **Copy Only** sends the edited PNG to the macOS clipboard and keeps the snip open.
 - **Copy & Delete** copies the edited PNG and clears the app's cache after the clipboard write succeeds.
 - **Delete** clears the app's cache. Clipboard contents are managed by macOS and survive deleting the snip.
@@ -31,6 +34,7 @@ The script builds for the Mac's architecture and ad hoc signs the app locally. O
 | Capture region | ⌘N |
 | Capture display | ⇧⌘N |
 | Undo | ⌘Z |
+| Redo | ⇧⌘Z |
 | Copy Only | ⌘C |
 | Copy & Delete | ⇧⌘C |
 | Save PNG | ⌘S |
