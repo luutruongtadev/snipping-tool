@@ -366,6 +366,29 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     return noErr;
 }
 
+// Keep the controls in dedicated rows, separate from the resizable canvas.
+static NSView *ControlRow(NSArray<NSView *> *controls) {
+    NSView *row = [NSView new];
+    NSView *previous = nil;
+    for (NSView *control in controls) {
+        control.translatesAutoresizingMaskIntoConstraints = NO;
+        [row addSubview:control];
+        NSLayoutConstraint *leading = previous
+            ? [control.leadingAnchor constraintEqualToAnchor:previous.trailingAnchor constant:8]
+            : [control.leadingAnchor constraintEqualToAnchor:row.leadingAnchor];
+        [NSLayoutConstraint activateConstraints:@[
+            leading,
+            [control.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        ]];
+        previous = control;
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [row.heightAnchor constraintEqualToConstant:30],
+        [previous.trailingAnchor constraintEqualToAnchor:row.trailingAnchor],
+    ]];
+    return row;
+}
+
 @implementation SnipApp {
     NSImage *_appIcon;
     NSWindow *_window;
@@ -433,6 +456,22 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     NSMenuItem *redo = [self item:@"Redo" action:@selector(redo:) key:@"z"];
     redo.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     [edit addItem:redo];
+    [edit addItem:NSMenuItem.separatorItem];
+    for (NSButton *tool in _tools) {
+        NSMenuItem *item = [self item:tool.title action:@selector(selectTool:) key:@""];
+        item.tag = tool.tag;
+        [edit addItem:item];
+    }
+    NSMenuItem *color = [[NSMenuItem alloc] initWithTitle:@"Color" action:NULL keyEquivalent:@""];
+    color.submenu = [[NSMenu alloc] initWithTitle:@"Color"];
+    for (NSInteger index = 0; index < _ink.numberOfItems; index++) {
+        NSMenuItem *source = [_ink itemAtIndex:index];
+        NSMenuItem *item = [self item:source.title action:@selector(selectMenuInk:) key:@""];
+        item.tag = index;
+        item.image = source.image;
+        [color.submenu addItem:item];
+    }
+    [edit addItem:color];
     [edit addItem:NSMenuItem.separatorItem];
     [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
     [edit addItem:[self item:@"Copy Only" action:@selector(copyImage:) key:@"c"]];
@@ -524,15 +563,12 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     _toolHint.lineBreakMode = NSLineBreakByTruncatingTail;
     [_toolHint setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                          forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *bar = [NSStackView stackViewWithViews:@[_newSnip, _captureMode, _undo, _redo, _toolHint]];
-    [bar setCustomSpacing:20 afterView:_captureMode];
-    [bar setCustomSpacing:16 afterView:_redo];
-    bar.spacing = 8;
-    NSStackView *tools = [NSStackView stackViewWithViews:[_tools arrayByAddingObjectsFromArray:@[colorLabel, _ink]]];
-    [tools setCustomSpacing:16 afterView:_tools.lastObject];
-    tools.spacing = 8;
-    NSStackView *actions = [NSStackView stackViewWithViews:@[_save, _copy, copyDelete, _delete]];
-    actions.spacing = 8;
+    NSView *bar = ControlRow(@[_newSnip, _captureMode, _undo, _redo, _toolHint]);
+    NSMutableArray<NSView *> *toolControls = [NSMutableArray array];
+    [toolControls addObjectsFromArray:_tools];
+    [toolControls addObjectsFromArray:@[colorLabel, _ink]];
+    NSView *tools = ControlRow(toolControls);
+    NSView *actions = ControlRow(@[_save, _copy, copyDelete, _delete]);
 
     _status = [NSTextField labelWithString:@"Choose a region or capture the display under your pointer."];
     _status.textColor = NSColor.secondaryLabelColor;
@@ -578,8 +614,8 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
 
 - (void)applicationDidFinishLaunching:(__unused NSNotification *)notification {
     if (_appIcon) NSApp.applicationIconImage = _appIcon;
-    [self installMenus];
     [self createWindow];
+    [self installMenus];
     [self installCaptureHotKey];
     [self showEditor:nil];
 }
@@ -656,6 +692,14 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     }
     if (action == @selector(undo:)) return _undo.enabled;
     if (action == @selector(redo:)) return _redo.enabled;
+    if (action == @selector(selectTool:)) {
+        item.state = item.tag == _canvas.tool ? NSControlStateValueOn : NSControlStateValueOff;
+        return _save.enabled;
+    }
+    if (action == @selector(selectMenuInk:)) {
+        item.state = item.tag == _ink.indexOfSelectedItem ? NSControlStateValueOn : NSControlStateValueOff;
+        return _ink.enabled;
+    }
     if (action == @selector(save:) || action == @selector(copyImage:) ||
         action == @selector(copyAndDelete:) || action == @selector(deleteImage:)) return _save.enabled;
     return YES;
@@ -842,17 +886,25 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     [self showEditor:nil];
 }
 
-- (void)selectTool:(NSButton *)sender {
-    _canvas.tool = (SnipTool)sender.tag;
+- (void)selectTool:(id)sender {
+    if (!_save.enabled) return;
+    _canvas.tool = (SnipTool)[sender tag];
     [self refreshControls];
 }
 
 - (void)selectInk:(NSPopUpButton *)sender {
-    NSInteger index = sender.indexOfSelectedItem;
-    if (index < 0) return;
+    [self setInkIndex:sender.indexOfSelectedItem];
+}
+
+- (void)selectMenuInk:(NSMenuItem *)sender {
+    [self setInkIndex:sender.tag];
+}
+
+- (void)setInkIndex:(NSInteger)index {
+    if (!_ink.enabled || index < 0 || index >= _ink.numberOfItems) return;
     if (_canvas.tool == SnipHighlight) _highlightIndex = index;
     else _inkIndex = index;
-    _canvas.inkColor = inkColors[index];
+    [self refreshControls];
 }
 
 - (void)commitTool:(SnipTool)tool points:(NSArray<NSValue *> *)points imageRect:(NSRect)imageRect {
