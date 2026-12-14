@@ -1,0 +1,25 @@
+name: Upload v0.1.0 DMG
+
+on:
+  push:
+    branches:
+      - release-assets/v0.1.0
+    paths:
+      - Snipping-Tool-v0.1.0-macOS.dmg
+      - .github/workflows/upload-dmg.yml
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and upload installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --check SHA256SUMS.dmg.txt
+          gh release upload v0.1.0 Snipping-Tool-v0.1.0-macOS.dmg
