@@ -6,6 +6,15 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 
+if ! command -v cargo >/dev/null 2>&1; then
+  rust_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+  if [[ ! -x "$rust_bin/cargo" ]]; then
+    echo "Cargo was not found. Install Rust using https://rustup.rs, then rerun this script." >&2
+    exit 1
+  fi
+  export PATH="$rust_bin:$PATH"
+fi
+
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
