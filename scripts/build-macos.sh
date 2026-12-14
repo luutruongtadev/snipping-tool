@@ -28,9 +28,10 @@ esac
 
 cargo build --locked --release --target "$target" --bin snipping-tool
 app="$PWD/dist/Snipping Tool.app"
-install -d "$app/Contents/MacOS"
+install -d "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$CARGO_TARGET_DIR/$target/release/snipping-tool" "$app/Contents/MacOS/snipping-tool"
 install -m 644 macos/Info.plist "$app/Contents/Info.plist"
+install -m 644 macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"
 printf '%s\n' "$app"

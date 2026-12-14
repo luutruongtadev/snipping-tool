@@ -1,5 +1,7 @@
 # Snipping Tool for macOS
 
+![Snipping Tool app icon](macos/AppIcon.png)
+
 A lightweight, open-source screenshot utility for macOS 14 (Sonoma) or later. The Rust core handles the in-memory image, crop and markup history, and PNG encoding. The native AppKit and ScreenCaptureKit bridge handles the UI, screen recording, and clipboard.
 
 ## Build and launch

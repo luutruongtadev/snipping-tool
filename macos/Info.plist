@@ -8,6 +8,8 @@
     <string>Snipping Tool</string>
     <key>CFBundleExecutable</key>
     <string>snipping-tool</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.luutruongtadev.snipping-tool</string>
     <key>CFBundleInfoDictionaryVersion</key>
