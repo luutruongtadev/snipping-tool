@@ -1,0 +1,2 @@
+16991a6f864655b2e0eb4bd6b86ff1c3a3bc837eb904bdfdf9e7aa0126216c25  Snipping-Tool-v0.1.0-macOS-arm64.zip
+64253eafd2346e009a606d3f789d5435e8af5e698bbfff2dfb1294854632966d  Snipping-Tool-v0.1.0-macOS-x86_64.zip
