@@ -48,3 +48,7 @@ Press **⌘⇧S** to capture a region from any app while Snipping Tool is runnin
 Run `cargo test --locked` to test the Rust image core on macOS or Linux. The app itself runs on macOS. Issues and pull requests are welcome. When reporting a capture issue, include the macOS version, Mac architecture, display arrangement, and capture mode.
 
 Released under the [MIT License](LICENSE).
+
+## Releasing
+
+Push a version tag such as `v0.1.1` to build and publish the Universal macOS installer and its SHA-256 checksum under GitHub Releases. To build the installer in Actions without publishing a release, run **Release macOS** manually from a branch.

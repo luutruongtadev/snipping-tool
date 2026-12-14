@@ -1,0 +1,89 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      RUSTUP_TOOLCHAIN: stable
+    outputs:
+      asset: ${{ steps.version.outputs.asset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(plutil -extract CFBundleShortVersionString raw -o - macos/Info.plist)"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a release tag in the form vX.Y.Z." >&2
+            exit 1
+          fi
+          printf 'SNIPPING_TOOL_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          printf 'SNIPPING_TOOL_BUILD_NUMBER=%s\n' "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          printf 'asset=Snipping-Tool-v%s-macOS.dmg\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Install Rust and macOS targets
+        run: |
+          rustup update stable --no-self-update
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Test
+        run: cargo test --locked
+      - name: Build Universal installer
+        env:
+          DMG_NAME: ${{ steps.version.outputs.asset }}
+        run: |
+          ./scripts/build-macos.sh --universal
+          staging="$(mktemp -d "$RUNNER_TEMP/snipping-dmg.XXXXXX")"
+          trap 'rm -r "$staging"' EXIT
+          ditto "dist/Snipping Tool.app" "$staging/Snipping Tool.app"
+          ln -s /Applications "$staging/Applications"
+          hdiutil create -format UDZO -fs HFS+ -volname "Snipping Tool" -srcfolder "$staging" "dist/$DMG_NAME"
+          hdiutil verify "dist/$DMG_NAME"
+          cd dist
+          shasum -a 256 "$DMG_NAME" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer
+          path: |
+            dist/${{ steps.version.outputs.asset }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-installer
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DMG_NAME: ${{ needs.build.outputs.asset }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          printf '%s\n' 'Universal installer for Apple Silicon and Intel on macOS 14 or later.' '' \
+            'Open the DMG and drag Snipping Tool to Applications. The app is signed ad hoc and has not been notarized by Apple.' \
+            > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$GITHUB_REF_NAME" "$DMG_NAME" SHA256SUMS.txt \
+            --verify-tag --title "Snipping Tool $GITHUB_REF_NAME" \
+            --generate-notes --notes-file "$RUNNER_TEMP/release-notes.md"
