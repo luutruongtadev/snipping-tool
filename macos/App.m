@@ -312,9 +312,11 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
 }
 
 @interface SnipApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation>
+- (instancetype)initWithIcon:(NSImage *)icon;
 @end
 
 @implementation SnipApp {
+    NSImage *_appIcon;
     NSWindow *_window;
     SnipOverlayWindow *_overlay;
     SnipCanvas *_canvas;
@@ -327,6 +329,12 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
     SnipDocument *_document;
     uint32_t _width, _height;
     BOOL _capturing, _saving;
+}
+
+- (instancetype)initWithIcon:(NSImage *)icon {
+    self = [super init];
+    if (self) _appIcon = icon;
+    return self;
 }
 
 - (void)dealloc {
@@ -465,6 +473,7 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
 }
 
 - (void)applicationDidFinishLaunching:(__unused NSNotification *)notification {
+    if (_appIcon) NSApp.applicationIconImage = _appIcon;
     [self installMenus];
     [self createWindow];
     [self showEditor:nil];
@@ -802,11 +811,13 @@ static NSRect ImagePixels(NSRect selection, NSRect bounds, size_t width, size_t 
 
 @end
 
-void snip_run_app(void) {
+void snip_run_app(const uint8_t *icon_bytes, size_t icon_len) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-        __attribute__((objc_precise_lifetime)) SnipApp *delegate = [SnipApp new];
+        NSData *iconData = [NSData dataWithBytes:icon_bytes length:icon_len];
+        NSImage *icon = [[NSImage alloc] initWithData:iconData];
+        __attribute__((objc_precise_lifetime)) SnipApp *delegate = [[SnipApp alloc] initWithIcon:icon];
         app.delegate = delegate;
         [app run];
         app.delegate = nil;
