@@ -15,7 +15,9 @@ cd snipping-tool
 open "dist/Snipping Tool.app"
 ```
 
-The script builds for the Mac's architecture and ad hoc signs the app locally. On the first capture, allow **Snipping Tool** under **System Settings → Privacy & Security → Screen & System Audio Recording**. If macOS asks you to restart the app, quit and reopen it.
+The script builds for the Mac's architecture and signs the app ad hoc by default. On the first capture, allow **Snipping Tool** under **System Settings → Privacy & Security → Screen & System Audio Recording**, then quit and reopen the app if prompted.
+
+After rebuilding an ad hoc signed copy, macOS may ask for permission again. If capture is declined while the switch is on, quit Snipping Tool, toggle its permission off and back on, then launch the same `dist/Snipping Tool.app` you rebuilt. If you already have an Apple code-signing identity, set `SNIPPING_TOOL_SIGN_IDENTITY` to its name or hash when building to use the same identity across builds.
 
 ## Capture and edit
 

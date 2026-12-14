@@ -650,15 +650,6 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
 
 - (void)capture:(BOOL)region {
     if (_capturing || _saving || _window.attachedSheet) return;
-    if (!CGPreflightScreenCaptureAccess()) {
-        BOOL allowed = CGRequestScreenCaptureAccess();
-        if (!allowed) {
-            [self showError:@"Screen recording permission needed"
-                    detail:@"Allow Snipping Tool in System Settings → Privacy & Security → Screen & System Audio Recording. Then reopen the app and try again."];
-            return;
-        }
-    }
-
     NSPoint pointer = NSEvent.mouseLocation;
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *candidate in NSScreen.screens) {
@@ -679,7 +670,7 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
                                                   completionHandler:^(SCShareableContent *content, NSError *error) {
         if (error) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self captureFailed:error.localizedDescription]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ [self handleCaptureError:error]; });
             return;
         }
         SCDisplay *display = nil;
@@ -706,8 +697,10 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
                                   completionHandler:^(CGImageRef image, NSError *captureError) {
             if (image) CGImageRetain(image);
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (!image || captureError) {
-                    [self captureFailed:captureError.localizedDescription ?: @"macOS did not return an image."];
+                if (captureError) {
+                    [self handleCaptureError:captureError];
+                } else if (!image) {
+                    [self captureFailed:@"macOS did not return an image."];
                 } else if (region) {
                     [self selectRegionOnScreen:screen image:image];
                 } else {
@@ -783,6 +776,21 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
     _status.stringValue = @"Capture canceled.";
     [self refreshControls];
     [self showEditor:nil];
+}
+
+- (void)handleCaptureError:(NSError *)error {
+    if (![error.domain isEqualToString:SCStreamErrorDomain] || error.code != SCStreamErrorUserDeclined) {
+        NSString *detail = [NSString stringWithFormat:@"%@ (%@ %ld)", error.localizedDescription,
+                            error.domain, (long)error.code];
+        [self captureFailed:detail];
+        return;
+    }
+    [self closeOverlay];
+    _status.stringValue = @"Screen recording access needed.";
+    [self refreshControls];
+    [self showError:@"macOS declined the screen capture"
+            detail:@"Open Screen Recording settings and allow Snipping Tool. If it is already on, quit this app, turn its permission off and back on, then reopen the same .app."
+      openSettings:YES];
 }
 
 - (void)captureFailed:(NSString *)detail {
@@ -1011,12 +1019,22 @@ static OSStatus CaptureHotKey(__unused EventHandlerCallRef next, EventRef event,
 }
 
 - (void)showError:(NSString *)title detail:(NSString *)detail {
+    [self showError:title detail:detail openSettings:NO];
+}
+
+- (void)showError:(NSString *)title detail:(NSString *)detail openSettings:(BOOL)openSettings {
     [self showEditor:nil];
     NSAlert *alert = [NSAlert new];
     alert.messageText = title;
     alert.informativeText = detail ?: @"Try again.";
+    if (openSettings) [alert addButtonWithTitle:@"Open Screen Recording Settings"];
     [alert addButtonWithTitle:@"OK"];
-    [alert beginSheetModalForWindow:_window completionHandler:nil];
+    [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (openSettings && response == NSAlertFirstButtonReturn) {
+            NSURL *settings = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
+            [NSWorkspace.sharedWorkspace openURL:settings];
+        }
+    }];
 }
 
 @end
